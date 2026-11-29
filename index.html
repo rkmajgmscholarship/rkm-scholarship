@@ -5987,20 +5987,50 @@
       return { bytes: finalBytes, attachedCount: attachedCount, expectedCount: checklist.length };
     }
 
+    // Asks which PDF to download: only the application, or the application with all uploaded documents.
+    // Resolves to 'app', 'full' or null (cancelled).
+    function askPdfDownloadMode(subtitle) {
+      return new Promise(resolve => {
+        const ov = document.createElement('div');
+        ov.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:100000; display:flex; align-items:center; justify-content:center; padding:16px;';
+        const btn = 'display:block; width:100%; text-align:left; border:1.5px solid #d6c9a8; background:#fffaf0; border-radius:10px; padding:12px 14px; margin-top:10px; cursor:pointer; font-family:inherit;';
+        ov.innerHTML = `<div style="background:#fff; border-radius:14px; max-width:420px; width:100%; padding:20px 20px 16px; box-shadow:0 10px 40px rgba(0,0,0,0.35);">
+            <div style="font-size:16px; font-weight:bold; color:#7f1d1d;">Download PDF</div>
+            <div style="font-size:12.5px; color:#57534e; margin-top:4px;">${subtitle ? subtitle : 'Choose what the PDF should contain.'}</div>
+            <button type="button" data-mode="app" style="${btn}"><div style="font-weight:bold; color:#7f1d1d; font-size:13.5px;">📄 Only Application</div><div style="font-size:11.5px; color:#78716c; margin-top:2px;">Application details pages only (smaller and faster).</div></button>
+            <button type="button" data-mode="full" style="${btn}"><div style="font-weight:bold; color:#7f1d1d; font-size:13.5px;">📎 Application with all Documents</div><div style="font-size:11.5px; color:#78716c; margin-top:2px;">Application details followed by every uploaded document.</div></button>
+            <button type="button" data-mode="" style="margin-top:12px; width:100%; border:none; background:#f5f5f4; color:#57534e; border-radius:8px; padding:8px; cursor:pointer; font-family:inherit; font-size:12.5px;">Cancel</button>
+          </div>`;
+        const done = v => { if (ov.parentNode) ov.parentNode.removeChild(ov); resolve(v || null); };
+        ov.addEventListener('click', e => {
+          if (e.target === ov) return done(null);
+          const b = e.target.closest('button[data-mode]');
+          if (b) done(b.getAttribute('data-mode'));
+        });
+        document.body.appendChild(ov);
+      });
+    }
+
     // Full pipeline: details pages + every uploaded document, then verification
-    async function generateCompleteApplicationPdf(app) {
+    async function generateCompleteApplicationPdf(app, mode) {
+      mode = mode || 'full';
       if (!window.jspdf || !window.PDFLib) {
         throw new Error('PDF libraries are not loaded. Please check your internet connection and reload the page.');
       }
       await ensureAppDocsLoaded(app);
-      setPdfLoadingText('Step 1 of 3: Building application details pages...');
+      setPdfLoadingText(mode === 'app' ? 'Step 1 of 2: Building application details pages...' : 'Step 1 of 3: Building application details pages...');
       const details = await generateApplicationDetailsPdf(app);
 
-      setPdfLoadingText('Step 2 of 3: Attaching uploaded documents...');
       const problems = [];
-      const merged = await mergeAttachmentsIntoPdf(details.bytes, app, problems);
+      let merged;
+      if (mode === 'app') {
+        merged = { bytes: details.bytes, attachedCount: 0, expectedCount: 0 };   // application pages only
+      } else {
+        setPdfLoadingText('Step 2 of 3: Attaching uploaded documents...');
+        merged = await mergeAttachmentsIntoPdf(details.bytes, app, problems);
+      }
 
-      setPdfLoadingText('Step 3 of 3: Verifying the final PDF...');
+      setPdfLoadingText(mode === 'app' ? 'Step 2 of 2: Verifying the final PDF...' : 'Step 3 of 3: Verifying the final PDF...');
       const check = await window.PDFLib.PDFDocument.load(merged.bytes);
       const verifiedPages = check.getPageCount();
       if (verifiedPages < details.pages) {
@@ -6009,14 +6039,16 @@
       return { bytes: merged.bytes, problems: problems, pages: verifiedPages, attached: merged.attachedCount, expected: merged.expectedCount };
     }
 
-    function completePdfFileName(app) {
-      return `RKMA_Complete_Application_${safeFileName(app.candidateId)}_${safeFileName(app.appNo)}.pdf`;
+    function completePdfFileName(app, mode) {
+      return `RKMA_${mode === 'app' ? 'Application' : 'Complete_Application'}_${safeFileName(app.candidateId)}_${safeFileName(app.appNo)}.pdf`;
     }
 
-    async function runCompletePdfDownload(app) {
-      showPdfLoading('Generating Complete Application PDF...', 'Please wait. Do not close this window.');
+    async function runCompletePdfDownload(app, mode) {
+      if (!app) return;
+      if (!mode) { mode = await askPdfDownloadMode(''); if (!mode) return; }
+      showPdfLoading(mode === 'app' ? 'Generating Application PDF...' : 'Generating Complete Application PDF...', 'Please wait. Do not close this window.');
       try {
-        const result = await generateCompleteApplicationPdf(app);
+        const result = await generateCompleteApplicationPdf(app, mode);
         hidePdfLoading();
 
         if (result.problems.length > 0) {
@@ -6025,7 +6057,7 @@
             '\n\nPress OK to download the PDF without these documents, or Cancel to stop.');
           if (!proceed) return;
         }
-        downloadBlob(new Blob([result.bytes], { type: 'application/pdf' }), completePdfFileName(app));
+        downloadBlob(new Blob([result.bytes], { type: 'application/pdf' }), completePdfFileName(app, mode));
       } catch (err) {
         hidePdfLoading();
         console.error(err);
@@ -6067,7 +6099,8 @@
         alert('ZIP library is not loaded. Please check your internet connection.');
         return;
       }
-      if (!confirm(`Generate ${applications.length} complete application PDFs (with attached documents) and download them as one ZIP file?\nThis can take a few minutes.`)) return;
+      const mode = await askPdfDownloadMode(`${applications.length} application(s) will be downloaded as one ZIP file. This can take a few minutes.`);
+      if (!mode) return;
 
       showPdfLoading('Preparing ZIP of Application PDFs...', 'Starting...');
       const zip = new JSZip();
@@ -6078,8 +6111,8 @@
           const app = applications[i];
           document.getElementById('pdfLoadingTitle').innerText = `Application ${i + 1} of ${applications.length}`;
           try {
-            const result = await generateCompleteApplicationPdf(app);
-            zip.file(completePdfFileName(app), result.bytes);
+            const result = await generateCompleteApplicationPdf(app, mode);
+            zip.file(completePdfFileName(app, mode), result.bytes);
             if (result.problems.length) {
               errors.push(`${app.appNo} (${app.name}): ` + result.problems.join(' | '));
             }
