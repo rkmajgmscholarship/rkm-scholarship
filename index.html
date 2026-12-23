@@ -5779,7 +5779,7 @@
       });
     }
 
-    // ---------- "FOR OFFICE USE ONLY" page (Office Copy only) ----------
+    // ---------- "FOR OFFICE USE ONLY" page ----------
     function officeFmtDate(v) {
       if (!v) return '';
       const d = new Date(v);
@@ -5918,9 +5918,10 @@
       const rendered = await renderUnitsToCanvas(buildDetailsUnits(appForPdf, logo, { pad: fit.pad }));
       const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
       placeUnitsOnPages(doc, rendered, fit.k, true);
-      // Office Copy (admin download, single or bulk): page 3 = "FOR OFFICE USE ONLY". The Candidate Copy never gets it.
-      let officePage = 0;
-      if (isAdmin) { await addOfficeUsePage(doc, appForPdf, logo); officePage = doc.getNumberOfPages(); }
+      // Admin and candidate downloads both get page 3 = "FOR OFFICE USE ONLY".
+      // The admin's internal note is left out of the candidate's copy.
+      await addOfficeUsePage(doc, isAdmin ? appForPdf : { ...appForPdf, internalRemarks: '' }, logo);
+      const officePage = doc.getNumberOfPages();
       decoratePages(doc, logo, app.appNo, officePage);
       return { bytes: new Uint8Array(doc.output('arraybuffer')), pages: doc.getNumberOfPages() };
     }
