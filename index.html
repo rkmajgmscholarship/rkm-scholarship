@@ -1071,7 +1071,7 @@
 
     <!-- ================= PUBLIC SECTION 5: CANDIDATE LOGIN ================= -->
     <section id="sec-candidateLogin" class="page-section">
-      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-9</div>
+      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-10</div>
       <div class="card" style="max-width:400px; margin:40px auto; border-top:5px solid #ea580c;">
         <h2 style="text-align:center; font-size:18px;">Candidate Portal Login</h2>
         <p style="text-align:center; font-size:12px; margin-bottom:14px; color:#78716c;">Sign in with your Candidate ID or Mobile Number and Password</p>
@@ -3196,7 +3196,7 @@
       document.getElementById('tabBtnAuditLog').style.display = isSuperAdmin ? 'inline-block' : 'none';
 
       saveActiveSession('admin', admin.admin_id);
-      startAdminSessionTimer(sess.token);
+      startSessionTimer(sess.token);
       setAuthenticatedUI('admin', isSuperAdmin ? 'SUPER ADMIN WORKSPACE' : 'ADMINISTRATOR CONSOLE', admin.name);
 
       // The password fields are cleared as soon as login is complete
@@ -3210,9 +3210,10 @@
       navigateTo('adminDashboard');
     }
 
-    // Admin session: live countdown, warning 2 minutes before the end, +10 minutes on "Yes"
-    async function startAdminSessionTimer(token) {
-      const alive = () => activeAdminId && admins[activeAdminId] && admins[activeAdminId].pass === token;
+    // Admin and candidate session: live countdown, warning 2 minutes before the end, +10 minutes on "Yes"
+    async function startSessionTimer(token) {
+      const alive = () => (activeAdminId && admins[activeAdminId] && admins[activeAdminId].pass === token) ||
+        (activeCandidateId && candidates[activeCandidateId] && candidates[activeCandidateId].pass === token);
       const first = await db.rpc('rkma_session_left');
       if (!alive()) return;
       let deadline = Date.now() + (first.error ? 20 * 60 : first.data) * 1000;
@@ -3248,7 +3249,7 @@
         else if (left > 0 && !dismissed) box.style.display = 'flex';
         if (!alive() || left === 0) {
           clearInterval(timer); badge.remove(); box.remove();
-          if (alive()) { executeSecureLogout(); alert('Your admin session has ended. Please log in again.'); }
+          if (alive()) { executeSecureLogout(); alert('Your session has ended. Please log in again.'); }
         }
       };
       const timer = setInterval(tick, 1000);
@@ -3507,6 +3508,7 @@
         document.getElementById('candPassField').value = '';
 
         saveActiveSession('candidate', id);
+        startSessionTimer(cand.token);
         setAuthenticatedUI('candidate', 'CANDIDATE SCHOLARSHIP WORKSPACE', cand.name + ' (' + id + ')');
 
         await loadDataFromSupabase();
