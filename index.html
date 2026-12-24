@@ -1071,7 +1071,7 @@
 
     <!-- ================= PUBLIC SECTION 5: CANDIDATE LOGIN ================= -->
     <section id="sec-candidateLogin" class="page-section">
-      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-5</div>
+      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-6</div>
       <div class="card" style="max-width:400px; margin:40px auto; border-top:5px solid #ea580c;">
         <h2 style="text-align:center; font-size:18px;">Candidate Portal Login</h2>
         <p style="text-align:center; font-size:12px; margin-bottom:14px; color:#78716c;">Sign in with your Candidate ID or Mobile Number and Password</p>
@@ -2830,22 +2830,24 @@
         // 1. Fetch Admins
         const { data: admData } = await db.from('admins').select('*');
         if (admData && admData.length > 0) {
+          const myAdminPass = ((activeAdminId && admins[activeAdminId]) || {}).pass || '';
           admins = {};
           admData.forEach(a => {
-            admins[a.admin_id] = { name: a.name, mobile: a.mobile, pass: a.pass, email: a.email, role: a.role };
+            admins[a.admin_id] = { name: a.name, mobile: a.mobile, pass: a.admin_id === activeAdminId ? myAdminPass : '', email: a.email, role: a.role };
           });
         }
 
         // 2. Fetch Candidates with Complete Profile Verification
         const { data: candData } = await db.from('candidates').select('*');
         if (candData) {
+          const myCandPass = ((activeCandidateId && candidates[activeCandidateId]) || {}).pass || '';
           candidates = {};
           candData.forEach(c => {
             const hasRequiredFields = !!(c.dob && c.email && c.vill && c.po && c.ps && c.dist && c.pin && c.curr_class && c.institution);
             candidates[c.candidate_id] = {
               name: c.name,
               mobile: c.mobile,
-              pass: c.pass,
+              pass: c.candidate_id === activeCandidateId ? myCandPass : '',
               dob: c.dob || '',
               email: c.email || '',
               vill: c.vill || '',
@@ -3128,6 +3130,7 @@
           return;
         }
         admin = adminData[0];
+        admin.pass = pass;
       }
 
       if (!admin.email || !isValidEmail(admin.email)) {
@@ -3438,8 +3441,9 @@
       }
 
       // 1) try as Candidate ID
+      activeAdminId = null;
       candLoginAttempt = { id: id, pass: pass };
-      let { data: candData, error } = await db.from('candidates').select('*').eq('candidate_id', id).eq('pass', pass);
+      let { data: candData, error } = await db.from('candidates').select('*').eq('candidate_id', id);
       if (error) {
         alert('Login failed: ' + error.message);
         return;
@@ -3448,7 +3452,7 @@
       if (!candData || candData.length === 0) {
         const digits = id.replace(/\D/g, '').slice(-10);
         if (digits.length === 10) {
-          const r = await db.from('candidates').select('*').ilike('mobile', '%' + digits).eq('pass', pass);
+          const r = await db.from('candidates').select('*').ilike('mobile', '%' + digits);
           candData = (r.data || []).filter(c => String(c.mobile || '').replace(/\D/g, '').slice(-10) === digits);
           if (candData.length > 1) {
             alert('More than one account uses this mobile number. Please login with your Candidate ID.');
@@ -3463,7 +3467,7 @@
         const cand = candData[0];
         id = cand.candidate_id;
         activeCandidateId = id;
-        candidates[id] = { name: cand.name, mobile: cand.mobile, pass: cand.pass };
+        candidates[id] = { name: cand.name, mobile: cand.mobile, pass: pass };
         document.getElementById('candWelcomeName').innerText = 'Welcome, ' + cand.name;
         document.getElementById('candWelcomeId').innerText = 'Candidate ID: ' + id + ' | Mobile: ' + cand.mobile;
 
@@ -7058,7 +7062,7 @@
           <td><strong>${esc(cid)}</strong></td>
           <td>${esc(cand.name)}</td>
           <td>${esc(cand.mobile)}</td>
-          <td><code style="background:#f5f5f4; padding:2px 6px; border-radius:4px; font-weight:bold;">${esc(cand.pass)}</code></td>
+          <td><code style="background:#f5f5f4; padding:2px 6px; border-radius:4px; font-weight:bold;">${esc(cand.pass || '••••••')}</code></td>
           <td><span style="font-weight:bold; color:${cand.isProfileComplete ? '#15803d' : '#ea580c'};">${cand.isProfileComplete ? '✅ Complete' : '⚠️ Incomplete'}</span></td>
           <td><span style="font-weight:bold; color:${isSubmitted ? '#15803d' : '#dc2626'};">${isSubmitted ? '✅ Yes' : '⏳ Pending'}</span></td>
           <td><button class="action-btn btn-pdf" onclick="downloadCandidateProfileCard('${esc(cid)}')">🪪 Profile Card</button></td>
@@ -7078,7 +7082,7 @@
     // ADMIN: EDIT REGISTERED CANDIDATE (saves straight to the database)
     // =============================================================
     const ADMIN_EDIT_FIELDS = [
-      ['name', 'Full Name', 'name', 'text'], ['mobile', 'Mobile (10 digits)', 'mobile', 'text'], ['pass', 'Password', 'pass', 'text'],
+      ['name', 'Full Name', 'name', 'text'], ['mobile', 'Mobile (10 digits)', 'mobile', 'text'], ['pass', 'New Password (blank = unchanged)', 'pass', 'text'],
       ['dob', 'Date of Birth', 'dob', 'date'], ['email', 'Email', 'email', 'email'],
       ['vill', 'Village', 'vill', 'text'], ['po', 'Post Office', 'po', 'text'], ['ps', 'Police Station', 'ps', 'text'],
       ['dist', 'District', 'dist', 'text'], ['pin', 'PIN Code', 'pin', 'text'], ['state', 'State', 'state', 'text'],
@@ -7116,9 +7120,10 @@
       v.mobile = v.mobile.replace(/\D/g, '').slice(-10);
       if (!v.name) { alert('Name is required.'); return; }
       if (!/^\d{10}$/.test(v.mobile)) { alert('Enter a valid 10-digit mobile number.'); return; }
-      if (!v.pass || v.pass.length < 6) { alert('Password must be at least 6 characters.'); return; }
+      if (v.pass && v.pass.length < 6) { alert('Password must be at least 6 characters.'); return; }
       if (v.email && !isValidEmail(v.email)) { alert('Please enter a valid email address.'); return; }
       const payload = { ...v, dob: v.dob || null, adm_date: v.adm_date || null, state: v.state || 'West Bengal' };
+      if (!v.pass) delete payload.pass;
       const btn = document.getElementById('aecSaveBtn'); btn.disabled = true; btn.innerText = 'Saving…';
       const { error } = await db.from('candidates').update(payload).eq('candidate_id', cid);
       btn.disabled = false; btn.innerText = '💾 Save Changes';
@@ -7196,7 +7201,7 @@
         return;
       }
 
-      alert(`Candidate created successfully in database! (ID: ${id})`);
+      alert(`Candidate created! ID: ${id}\nPassword: ${pass}\nNote it now; it cannot be viewed later.`);
       document.getElementById('genCandName').value = '';
       document.getElementById('genCandMobile').value = '';
       document.getElementById('genCandId').value = '';
@@ -7296,10 +7301,10 @@
     }
 
     function exportCandidatesRosterCSV() {
-      let csv = 'Candidate ID,Name,Mobile,Password,Profile Complete,Email,Institution\n';
+      let csv = 'Candidate ID,Name,Mobile,Profile Complete,Email,Institution\n';
       for (let cid in candidates) {
         const c = candidates[cid];
-        csv += [cid, c.name, c.mobile, c.pass, c.isProfileComplete ? 'YES' : 'NO', c.email || '', c.institution || ''].map(csvCell).join(',') + '\n';
+        csv += [cid, c.name, c.mobile, c.isProfileComplete ? 'YES' : 'NO', c.email || '', c.institution || ''].map(csvCell).join(',') + '\n';
       }
       // BOM keeps Bengali names readable when opened in Excel
       downloadBlob(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' }), 'RKMA_Candidates_Roster.csv');
@@ -8111,11 +8116,11 @@
     // ---- Admin login by Admin ID OR Email ----
     async function findAdminByIdOrEmail(idOrEmail, pass) {
       let q = db.from('admins').select('*').eq('admin_id', idOrEmail);
-      if (pass !== null) q = q.eq('pass', pass);
+      
       const r1 = await q;
       if (r1.error || (r1.data && r1.data.length)) return r1;
       let q2 = db.from('admins').select('*').ilike('email', idOrEmail.replace(/[\\%_]/g, '\\$&'));
-      if (pass !== null) q2 = q2.eq('pass', pass);
+      
       const r2 = await q2;
       if (r2.error) return r2;
       return { data: (r2.data || []).filter(a => String(a.email || '').toLowerCase() === idOrEmail.toLowerCase()), error: null };
