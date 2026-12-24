@@ -2492,7 +2492,19 @@
     const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJ5bnl3eXRyeGFiYXFkbGJieWZ3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE4MjMyNTMsImV4cCI6MjEwNzM5OTI1M30.ugsXogfX_3_8WsHKK-g1ZD--5hsPghrwneoSQ8QVPtA";
 
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: { fetch: (url, opts = {}) => {
+        // Sends the admin's credentials with database requests so that row level security can check them
+        const c = String(url).includes('/rest/v1/') && (adminLoginAttempt || (activeAdminId && admins[activeAdminId] && { id: activeAdminId, pass: admins[activeAdminId].pass }));
+        if (c) {
+          const b64 = v => btoa(unescape(encodeURIComponent(v)));
+          const headers = new Headers(opts.headers);
+          headers.set('x-rkma-admin', b64(c.id));
+          headers.set('x-rkma-pass', b64(c.pass));
+          opts = { ...opts, headers };
+        }
+        return fetch(url, opts);
+      } }
     });
 
     // -------------------------------------------------------------
@@ -2501,6 +2513,7 @@
     let applications = [];
     let candidates = {};
     let admins = {};
+    let adminLoginAttempt = null;   // credentials being checked on the login screen
     let scholarshipSchemes = [];
     let notices = [];
     let downloads = [];
@@ -2758,13 +2771,13 @@
       }
     }
 
-    async function verifyEmailOtp(email, token, purpose) {
+    async function verifyEmailOtp(email, token, purpose, keepSession) {
       const clean = String(email || '').trim();
       const typeByPurpose = { admin_login: 'email', password_reset: 'recovery', final_submission: 'signup' };
       const { error } = await db.auth.verifyOtp({ email: clean, token: token, type: typeByPurpose[purpose] || 'email' });
-      try { await db.auth.signOut(); } catch (e) { /* ignore */ }
+      if (!keepSession || error) { try { await db.auth.signOut(); } catch (e) { /* ignore */ } }
       // Candidate Auth users are temporary: delete them right after the code is checked
-      if (!error && purpose !== 'admin_login') await cleanupAuthUser(clean);
+      if (!error && !keepSession && purpose !== 'admin_login') await cleanupAuthUser(clean);
       return error ? { message: error.message } : null;
     }
 
@@ -3090,7 +3103,9 @@
           return;
         }
 
+        adminLoginAttempt = { id: id, pass: pass };
         const { data: adminData, error } = await findAdminByIdOrEmail(id, pass);
+        adminLoginAttempt = null;
 
         if (error || !adminData || adminData.length === 0) {
           alert('Invalid Administrator Credentials! Please verify Admin ID / Email and Password.');
@@ -3325,7 +3340,7 @@
         return;
       }
 
-      const { data, error } = await findAdminByIdOrEmail(aid, null);
+      const { data, error } = await db.rpc('rkma_admin_reset_lookup', { p_key: aid });
       if (error || !data || data.length === 0) {
         alert('No registered administrator account found with this ID / Email.');
         return;
@@ -3374,13 +3389,15 @@
         return;
       }
 
-      const verifyErr = await verifyEmailOtp(pendingAdminResetEmail, token, 'password_reset');
+      const verifyErr = await verifyEmailOtp(pendingAdminResetEmail, token, 'password_reset', true);
       if (verifyErr) {
         alert('Invalid or expired recovery code: ' + verifyErr.message);
         return;
       }
 
-      const { error: dbErr } = await db.from('admins').update({ pass: newPass }).eq('admin_id', pendingAdminResetId);
+      const { data: saved, error: updErr } = await db.from('admins').update({ pass: newPass }).eq('admin_id', pendingAdminResetId).select('admin_id');
+      try { await db.auth.signOut(); } catch (e) { /* ignore */ }
+      const dbErr = updErr || (saved && saved.length ? null : { message: 'No account was updated.' });
       if (dbErr) {
         alert('Failed to update admin password: ' + dbErr.message);
         return;
@@ -7595,6 +7612,7 @@
       }
 
       const { error } = await db.from('admins').update(updates).eq('admin_id', activeAdminId);
+      if (!error && updates.pass) admins[activeAdminId].pass = updates.pass;
       if (error) {
         alert('Failed to update admin profile: ' + error.message);
         return;
