@@ -1071,7 +1071,7 @@
 
     <!-- ================= PUBLIC SECTION 5: CANDIDATE LOGIN ================= -->
     <section id="sec-candidateLogin" class="page-section">
-      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-4</div>
+      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-5</div>
       <div class="card" style="max-width:400px; margin:40px auto; border-top:5px solid #ea580c;">
         <h2 style="text-align:center; font-size:18px;">Candidate Portal Login</h2>
         <p style="text-align:center; font-size:12px; margin-bottom:14px; color:#78716c;">Sign in with your Candidate ID or Mobile Number and Password</p>
@@ -2496,7 +2496,7 @@
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       global: { fetch: (url, opts = {}) => {
         // Sends the logged-in user's credentials with database requests so that row level security can check them
-        const c = String(url).includes('/rest/v1/') && (adminLoginAttempt || (activeAdminId && admins[activeAdminId] && { id: activeAdminId, pass: admins[activeAdminId].pass }));
+        const c = /\/(rest|storage)\/v1\//.test(String(url)) && (adminLoginAttempt || (activeAdminId && admins[activeAdminId] && { id: activeAdminId, pass: admins[activeAdminId].pass }));
         if (c) {
           const b64 = v => btoa(unescape(encodeURIComponent(v)));
           const headers = new Headers(opts.headers);
@@ -2504,7 +2504,7 @@
           headers.set('x-rkma-pass', b64(c.pass));
           opts = { ...opts, headers };
         }
-        const u = !c && String(url).includes('/rest/v1/') && (candLoginAttempt || (activeCandidateId && candidates[activeCandidateId] && { id: activeCandidateId, pass: candidates[activeCandidateId].pass }));
+        const u = !c && /\/(rest|storage)\/v1\//.test(String(url)) && (candLoginAttempt || (activeCandidateId && candidates[activeCandidateId] && { id: activeCandidateId, pass: candidates[activeCandidateId].pass }));
         if (u) {
           const b64 = v => btoa(unescape(encodeURIComponent(v)));
           const headers = new Headers(opts.headers);
