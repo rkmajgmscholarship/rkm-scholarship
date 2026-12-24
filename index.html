@@ -2494,13 +2494,21 @@
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       global: { fetch: (url, opts = {}) => {
-        // Sends the admin's credentials with database requests so that row level security can check them
+        // Sends the logged-in user's credentials with database requests so that row level security can check them
         const c = String(url).includes('/rest/v1/') && (adminLoginAttempt || (activeAdminId && admins[activeAdminId] && { id: activeAdminId, pass: admins[activeAdminId].pass }));
         if (c) {
           const b64 = v => btoa(unescape(encodeURIComponent(v)));
           const headers = new Headers(opts.headers);
           headers.set('x-rkma-admin', b64(c.id));
           headers.set('x-rkma-pass', b64(c.pass));
+          opts = { ...opts, headers };
+        }
+        const u = !c && String(url).includes('/rest/v1/') && (candLoginAttempt || (activeCandidateId && candidates[activeCandidateId] && { id: activeCandidateId, pass: candidates[activeCandidateId].pass }));
+        if (u) {
+          const b64 = v => btoa(unescape(encodeURIComponent(v)));
+          const headers = new Headers(opts.headers);
+          headers.set('x-rkma-cid', b64(u.id));
+          headers.set('x-rkma-cpass', b64(u.pass));
           opts = { ...opts, headers };
         }
         return fetch(url, opts);
@@ -2513,6 +2521,7 @@
     let applications = [];
     let candidates = {};
     let admins = {};
+    let candLoginAttempt = null;
     let adminLoginAttempt = null;   // credentials being checked on the login screen
     let scholarshipSchemes = [];
     let notices = [];
@@ -3233,13 +3242,7 @@
 
       // Fallback: ask the database directly (exact matches only)
       if (!matchedCandidate) {
-        let res = await db.from('candidates').select('*').eq('candidate_id', query);
-        if (!res.data || res.data.length === 0) {
-          res = await db.from('candidates').select('*').eq('email', query);
-        }
-        if ((!res.data || res.data.length === 0) && query.replace(/\D/g, '').length >= 10) {
-          res = await db.from('candidates').select('*').ilike('mobile', '%' + query.replace(/\D/g, '').slice(-10));
-        }
+        const res = await db.rpc('rkma_cand_reset_lookup', { p_key: query });
         if (res.data && res.data.length > 0) {
           matchedCandidate = { id: res.data[0].candidate_id, ...res.data[0] };
         }
@@ -3292,14 +3295,17 @@
         return;
       }
 
-      const verifyErr = await verifyEmailOtp(pendingCandResetEmail, token, 'password_reset');
+      const verifyErr = await verifyEmailOtp(pendingCandResetEmail, token, 'password_reset', true);
       if (verifyErr) {
         alert('Invalid or expired recovery code: ' + verifyErr.message);
         return;
       }
 
       // Update candidate password in the portal database only
-      const { error: dbErr } = await db.from('candidates').update({ pass: newPass }).eq('candidate_id', pendingCandResetId);
+      const { data: saved, error: updErr } = await db.from('candidates').update({ pass: newPass }).eq('candidate_id', pendingCandResetId).select('candidate_id');
+      try { await db.auth.signOut(); } catch (e) { /* ignore */ }
+      await cleanupAuthUser(pendingCandResetEmail);
+      const dbErr = updErr || (saved && saved.length ? null : { message: 'No account was updated.' });
       if (dbErr) {
         alert('Failed to update password in database: ' + dbErr.message);
         return;
@@ -3425,6 +3431,7 @@
       }
 
       // 1) try as Candidate ID
+      candLoginAttempt = { id: id, pass: pass };
       let { data: candData, error } = await db.from('candidates').select('*').eq('candidate_id', id).eq('pass', pass);
       if (error) {
         alert('Login failed: ' + error.message);
@@ -3443,10 +3450,13 @@
         }
       }
 
+      candLoginAttempt = null;
+
       if (candData && candData.length > 0) {
         const cand = candData[0];
         id = cand.candidate_id;
         activeCandidateId = id;
+        candidates[id] = { name: cand.name, mobile: cand.mobile, pass: cand.pass };
         document.getElementById('candWelcomeName').innerText = 'Welcome, ' + cand.name;
         document.getElementById('candWelcomeId').innerText = 'Candidate ID: ' + id + ' | Mobile: ' + cand.mobile;
 
@@ -4614,7 +4624,9 @@
     }
 
     // Builds the next free application number (never reuses the number of a deleted record)
-    function generateNextApplicationNumber() {
+    async function generateNextApplicationNumber() {
+      const { data, error } = await db.rpc('rkma_next_app_no');
+      if (!error && data) return data;
       let max = 0;
       applications.forEach(a => {
         const m = /(\d+)$/.exec(a.appNo || '');
@@ -4761,7 +4773,7 @@
       } else {
         // Fresh submission (retry with a new number if two candidates submit at the same moment)
         for (let attempt = 0; attempt < 3; attempt++) {
-          appNo = generateNextApplicationNumber();
+          appNo = await generateNextApplicationNumber();
           const payload = applicationToDbPayload({ ...app, appNo: appNo, status: 'Submitted', adminRemarks: 'Application submitted & email verified under ' + app.schemeName + '.' });
           payload.submitted_at = nowIso;
           res = await db.from('applications').insert([payload]);
@@ -8924,16 +8936,16 @@
       const no = byId('qsApp').value.trim(), mob = byId('qsMob').value.replace(/\D/g, '').slice(-10), out = byId('qsResult');
       if (!no || mob.length !== 10) { out.innerHTML = '<span style="color:#b91c1c;">Enter Application No and a 10-digit mobile number.</span>'; return; }
       out.innerText = 'Checking...';
-      const { data, error } = await db.from('applications').select('*').eq('app_no', no);
+      const { data, error } = await db.rpc('rkma_public_status', { p_app_no: no, p_mobile: mob });
       const a = (!error && data && data.length) ? mapApplicationRow(data[0]) : null;
-      if (!a || String(a.mobile || '').replace(/\D/g, '').slice(-10) !== mob) { out.innerHTML = '<span style="color:#b91c1c;">No application found for these details.</span>'; return; }
+      if (!a) { out.innerHTML = '<span style="color:#b91c1c;">No application found for these details.</span>'; return; }
       out.innerHTML = `<div style="background:#f0f9ff; padding:10px; border-radius:8px; line-height:1.7;"><strong>${esc(a.appNo)}</strong> — ${esc(maskName(a.name))}<br>Scheme: ${esc(a.schemeName || '')}<br>Status: <span class="status-badge ${getStatusBadgeClass(a.status)}">${esc(a.status)}</span><br>Last update: ${esc(timestampDMYHM(a.statusUpdatedAt || a.submittedAt))}${a.status === 'Returned for Correction' ? '<br><em>Please login to correct your application.</em>' : ''}</div>`;
     }
     qrText = function (app) { return location.origin + location.pathname + '?verify=' + encodeURIComponent(app.appNo); };
     async function verifyFromUrl() {
       const no = new URLSearchParams(location.search).get('verify'); if (!no) return;
       navigateTo('verify');
-      const { data, error } = await db.from('applications').select('*').eq('app_no', no);
+      const { data, error } = await db.rpc('rkma_public_status', { p_app_no: no });
       const a = (!error && data && data.length) ? mapApplicationRow(data[0]) : null;
       byId('verifyBox').innerHTML = a ? `<div style="background:#f0fdf4; border:2px solid #16a34a; border-radius:10px; padding:14px; line-height:1.8;"><div style="font-size:18px; font-weight:bold; color:#15803d;">✔ Valid Application</div>Application No: <strong>${esc(a.appNo)}</strong><br>Candidate: ${esc(maskName(a.name))}<br>Scheme: ${esc(a.schemeName || '')}<br>Submitted on: ${esc(timestampDMYHM(a.submittedAt))}<br>Current status: <span class="status-badge ${getStatusBadgeClass(a.status)}">${esc(a.status)}</span></div>` : '<div style="background:#fef2f2; border:2px solid #dc2626; border-radius:10px; padding:14px; color:#991b1b; font-weight:bold;">✖ This application number was not found. The acknowledgement may be invalid.</div>';
     }
