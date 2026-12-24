@@ -1071,7 +1071,7 @@
 
     <!-- ================= PUBLIC SECTION 5: CANDIDATE LOGIN ================= -->
     <section id="sec-candidateLogin" class="page-section">
-      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-3</div>
+      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-4</div>
       <div class="card" style="max-width:400px; margin:40px auto; border-top:5px solid #ea580c;">
         <h2 style="text-align:center; font-size:18px;">Candidate Portal Login</h2>
         <p style="text-align:center; font-size:12px; margin-bottom:14px; color:#78716c;">Sign in with your Candidate ID or Mobile Number and Password</p>
@@ -2873,6 +2873,12 @@
         const { data: appData } = await db.from('applications').select('*');
         if (appData) {
           applications = appData.map(mapApplicationRow);
+          if (activeAdminId) {
+            const { data: notes } = await db.from('application_internal').select('*');
+            const byNo = {};
+            (notes || []).forEach(n => { byNo[n.app_no] = n.remarks || ''; });
+            applications.forEach(a => { a.internalRemarks = byNo[a.appNo] || ''; });
+          }
         }
 
         // 5. Fetch Notices
@@ -5392,7 +5398,6 @@
         status: newStatus,
         unlocked_sections: newStatus === 'Returned for Correction' ? unlockList : null,
         admin_remarks: remarks,
-        internal_remarks: byId('modalInternalRemarks').value.trim(),
         flagged_fields: newStatus === 'Returned for Correction' ? flagCollect() : [],
         correction_deadline: newStatus === 'Returned for Correction' ? (byId('modalCorrDeadline').value || null) : null,
         verification_checklist: vcCollect(),
@@ -5400,6 +5405,8 @@
         sanctioned_date: newStatus === 'Sanctioned' ? sDate : null
       };
 
+      const note = await db.from('application_internal').upsert({ app_no: app.appNo, remarks: byId('modalInternalRemarks').value.trim() });
+      if (note.error) { alert('Could not save the internal note: ' + note.error.message); return; }
       const { error } = await db.from('applications').update(update).eq('app_no', app.appNo);
       if (error) {
         alert('Failed to update status in database: ' + error.message);
