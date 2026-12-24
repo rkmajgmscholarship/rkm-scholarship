@@ -1071,7 +1071,7 @@
 
     <!-- ================= PUBLIC SECTION 5: CANDIDATE LOGIN ================= -->
     <section id="sec-candidateLogin" class="page-section">
-      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-8</div>
+      <div style="text-align:center; font-size:13px; color:#15803d; font-weight:bold;">Version: STEP-9</div>
       <div class="card" style="max-width:400px; margin:40px auto; border-top:5px solid #ea580c;">
         <h2 style="text-align:center; font-size:18px;">Candidate Portal Login</h2>
         <p style="text-align:center; font-size:12px; margin-bottom:14px; color:#78716c;">Sign in with your Candidate ID or Mobile Number and Password</p>
@@ -3196,13 +3196,7 @@
       document.getElementById('tabBtnAuditLog').style.display = isSuperAdmin ? 'inline-block' : 'none';
 
       saveActiveSession('admin', admin.admin_id);
-      // The server session lasts 1 hour; log out when it ends
-      setTimeout(() => {
-        if (activeAdminId && admins[activeAdminId] && admins[activeAdminId].pass === sess.token) {
-          executeSecureLogout();
-          alert('Your 1-hour admin session has ended. Please log in again.');
-        }
-      }, 60 * 60 * 1000);
+      startAdminSessionTimer(sess.token);
       setAuthenticatedUI('admin', isSuperAdmin ? 'SUPER ADMIN WORKSPACE' : 'ADMINISTRATOR CONSOLE', admin.name);
 
       // The password fields are cleared as soon as login is complete
@@ -3214,6 +3208,51 @@
       refreshAdminDashboardPanels();
       switchAdminWindow('applications');
       navigateTo('adminDashboard');
+    }
+
+    // Admin session: live countdown, warning 2 minutes before the end, +10 minutes on "Yes"
+    async function startAdminSessionTimer(token) {
+      const alive = () => activeAdminId && admins[activeAdminId] && admins[activeAdminId].pass === token;
+      const first = await db.rpc('rkma_session_left');
+      if (!alive()) return;
+      let deadline = Date.now() + (first.error ? 20 * 60 : first.data) * 1000;
+      let dismissed = false;
+
+      const badge = document.createElement('div');
+      badge.style.cssText = 'position:fixed; left:12px; bottom:12px; z-index:99998; background:#7f1d1d; color:#fff; padding:8px 12px; border-radius:20px; font-weight:bold; font-size:14px;';
+      const box = document.createElement('div');
+      box.style.cssText = 'position:fixed; inset:0; z-index:99999; background:rgba(0,0,0,.55); display:none; align-items:center; justify-content:center; padding:16px;';
+      box.innerHTML = '<div style="background:#fff; color:#111; border-radius:12px; padding:20px; max-width:340px; text-align:center;">' +
+        '<h3 style="margin:0 0 8px;">সেশন শেষ হতে চলেছে</h3>' +
+        '<p>বাকি সময়: <b data-left></b><br>সেশন আরও 10 মিনিট চালু রাখতে চান?</p>' +
+        '<button type="button" class="btn-primary" data-yes>Yes, 10 মিনিট বাড়ান</button> ' +
+        '<button type="button" class="btn-neutral" data-no>No</button></div>';
+      document.body.append(badge, box);
+      const yes = box.querySelector('[data-yes]');
+      box.querySelector('[data-no]').onclick = () => { dismissed = true; box.style.display = 'none'; };
+      yes.onclick = async () => {
+        yes.disabled = true;
+        const r = await db.rpc('rkma_extend_session');
+        yes.disabled = false;
+        if (r.error || !r.data) { alert('Could not extend the session. Please check your connection and try again.'); return; }
+        deadline = Date.now() + r.data * 1000;
+        box.style.display = 'none';
+      };
+
+      const tick = () => {
+        const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+        const text = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+        badge.textContent = '⏱ Session: ' + text;
+        box.querySelector('[data-left]').textContent = text;
+        if (left > 120) dismissed = false;
+        else if (left > 0 && !dismissed) box.style.display = 'flex';
+        if (!alive() || left === 0) {
+          clearInterval(timer); badge.remove(); box.remove();
+          if (alive()) { executeSecureLogout(); alert('Your admin session has ended. Please log in again.'); }
+        }
+      };
+      const timer = setInterval(tick, 1000);
+      tick();
     }
 
     function cancelAdminOtpStep() {
